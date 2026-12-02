@@ -1,0 +1,60 @@
+# Local end-to-end demo (python ci.py compose):
+#   tls        nginx serving five certificate scenarios, reachable as <scenario>.demo.test
+#   exporter   certwatch serve -> /metrics on localhost:19115
+#   prometheus scrapes the exporter and evaluates deploy/prometheus/certwatch-rules.yml (localhost:19090)
+# Certificates come from `python -m certwatch.testpki demo-pki` (throwaway demo PKI, regenerated each run).
+name: certwatch
+
+x-endpoints: &endpoints
+  - serve
+  - --endpoint=healthy.demo.test:8441
+  - --endpoint=expiring.demo.test:8442
+  - --endpoint=warning.demo.test:8443
+  - --endpoint=expired.demo.test:8444
+  - --endpoint=wronghost.demo.test:8445
+  - --ca-file=/pki/ca.crt
+  - --interval=15
+
+services:
+  tls:
+    image: nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+    mem_limit: 64m
+    volumes:
+      - ./demo-pki:/pki:ro
+      - ./deploy/compose/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      default:
+        aliases: [healthy.demo.test, expiring.demo.test, warning.demo.test, expired.demo.test, wronghost.demo.test]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8441 && nc -z 127.0.0.1 8445"]
+      interval: 2s
+      retries: 15
+
+  exporter:
+    image: certwatch:local
+    build: .
+    mem_limit: 128m
+    command: *endpoints
+    volumes:
+      - ./demo-pki:/pki:ro
+    ports: ["127.0.0.1:19115:9115"]
+    depends_on:
+      tls: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9115/healthz', timeout=2)"]
+      interval: 3s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.8.0@sha256:d936808bdea528155c0154a922cd42fd75716b8bb7ba302641350f9f3eaeba09
+    mem_limit: 256m
+    volumes:
+      - ./deploy/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/certwatch-rules.yml:/etc/prometheus/rules/certwatch-rules.yml:ro
+    ports: ["127.0.0.1:19090:9090"]
+    depends_on:
+      exporter: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 3s
+      retries: 20

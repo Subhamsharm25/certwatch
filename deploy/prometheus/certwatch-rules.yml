@@ -1,0 +1,61 @@
+# Alerts on the metrics certwatch exports (src/certwatch/report.py). Unit-tested by
+# certwatch-rules.test.yml with `promtool test rules` (python ci.py rules).
+#
+# Expiry alerts use notAfter - time(), not the exported "seconds left" gauge: the gauge is a snapshot
+# taken at scan time, while notAfter - time() keeps counting down between scans (and if scans stop).
+groups:
+  - name: certwatch
+    rules:
+      - alert: CertificateExpired
+        expr: time() - certwatch_cert_not_after_timestamp_seconds >= 0
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.kind }} {{ $labels.target }} serves an expired certificate"
+          description: "Expired {{ $value | humanizeDuration }} ago. Clients are failing now."
+
+      - alert: CertificateExpiresVerySoon
+        expr: 0 < certwatch_cert_not_after_timestamp_seconds - time() < 7 * 86400
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.target }} certificate expires in {{ $value | humanizeDuration }}"
+          description: "Inside the 7-day window: automatic renewal has probably failed. Renew by hand."
+
+      - alert: CertificateExpiresSoon
+        expr: 7 * 86400 <= certwatch_cert_not_after_timestamp_seconds - time() < 30 * 86400
+        for: 1h
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.target }} certificate expires in {{ $value | humanizeDuration }}"
+
+      - alert: CertificateProblem
+        expr: >-
+          max by (rule, target) (
+            certwatch_finding{severity=~"critical|high", rule!~"CW-EXPIRED|CW-EXPIRY-.*|CW-NOT-YET-VALID|CW-SOURCE"}
+          ) == 1
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.rule }} on {{ $labels.target }}"
+          description: "Hostname mismatch, untrusted chain, key mismatch or weak crypto. See certwatch --list-rules."
+
+      - alert: CertificateSourceDown
+        expr: certwatch_source_up == 0
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: "certwatch cannot read {{ $labels.kind }} {{ $labels.target }}"
+
+      - alert: CertwatchStale
+        expr: time() - certwatch_last_scan_timestamp_seconds > 3 * 3600
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "certwatch has not completed a scan for 3 hours: expiry alerts are blind"
+
+      - alert: CertwatchAbsent
+        expr: absent(certwatch_last_scan_timestamp_seconds)
+        for: 30m
+        labels: { severity: ticket }
+        annotations:
+          summary: "no certwatch metrics at all: the exporter is down or not scraped"

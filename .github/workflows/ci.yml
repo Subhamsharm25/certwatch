@@ -1,0 +1,44 @@
+# Same stages as the Jenkinsfile: every job calls ci.py.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - run: python ci.py lint unit rules
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: unit-reports, path: reports/ }
+
+  e2e:
+    needs: [quality]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e .
+      - name: Install k3d
+        run: curl -fsSL https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | TAG=v5.8.3 bash
+      - name: Create k3d cluster
+        run: k3d cluster create ci --no-lb --wait --timeout 180s --k3s-arg "--disable=traefik@server:0"
+      - run: python ci.py build scan compose k8s
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e-reports, path: reports/ }

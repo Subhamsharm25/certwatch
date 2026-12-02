@@ -1,0 +1,108 @@
+# promtool test rules certwatch-rules.test.yml   (time() starts at 0 in rule tests)
+rule_files:
+  - certwatch-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: expiry windows
+    interval: 1m
+    input_series:
+      # notAfter as Unix seconds; the test clock starts at 0.
+      - series: 'certwatch_cert_not_after_timestamp_seconds{kind="endpoint",target="expired:443"}'
+        values: "0x200"
+      - series: 'certwatch_cert_not_after_timestamp_seconds{kind="endpoint",target="soon:443"}'
+        values: "259200x200" # 3 days
+      - series: 'certwatch_cert_not_after_timestamp_seconds{kind="k8s-secret",target="web/warn"}'
+        values: "1728000x200" # 20 days
+      - series: 'certwatch_cert_not_after_timestamp_seconds{kind="file",target="healthy.pem"}'
+        values: "7776000x200" # 90 days
+      - series: "certwatch_last_scan_timestamp_seconds"
+        values: "0+60x200" # scanning every minute
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CertificateExpired
+        exp_alerts:
+          - exp_labels: { severity: page, kind: endpoint, target: "expired:443" }
+            exp_annotations:
+              summary: "endpoint expired:443 serves an expired certificate"
+              description: "Expired 1m 0s ago. Clients are failing now."
+      - eval_time: 5m # "for: 10m" not reached yet
+        alertname: CertificateExpiresVerySoon
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: CertificateExpiresVerySoon
+        exp_alerts:
+          - exp_labels: { severity: page, kind: endpoint, target: "soon:443" }
+            exp_annotations:
+              summary: "soon:443 certificate expires in 2d 23h 45m 0s"
+              description: "Inside the 7-day window: automatic renewal has probably failed. Renew by hand."
+      - eval_time: 2h
+        alertname: CertificateExpiresSoon
+        exp_alerts:
+          - exp_labels: { severity: ticket, kind: k8s-secret, target: "web/warn" }
+            exp_annotations:
+              summary: "web/warn certificate expires in 19d 22h 0m 0s"
+      - eval_time: 2h
+        alertname: CertwatchStale
+        exp_alerts: []
+
+  - name: notAfter keeps counting down between scans
+    interval: 1m
+    input_series:
+      # 3 h left at t=0. The scanner stopped after t=0 (stale), but expiry still fires on time.
+      - series: 'certwatch_cert_not_after_timestamp_seconds{kind="file",target="a.pem"}'
+        values: "10800x300"
+      - series: "certwatch_last_scan_timestamp_seconds"
+        values: "0x300"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: CertificateExpired
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: CertificateExpired
+        exp_alerts:
+          - exp_labels: { severity: page, kind: file, target: "a.pem" }
+            exp_annotations:
+              summary: "file a.pem serves an expired certificate"
+              description: "Expired 1h 0m 0s ago. Clients are failing now."
+      - eval_time: 4h
+        alertname: CertwatchStale
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: "certwatch has not completed a scan for 3 hours: expiry alerts are blind"
+
+  - name: hygiene findings, source health and absence
+    interval: 1m
+    input_series:
+      - series: 'certwatch_finding{rule="CW-HOSTNAME",severity="critical",target="api:443"}'
+        values: "1x60"
+      - series: 'certwatch_finding{rule="CW-EXPIRY-WARN",severity="warning",target="b:443"}'
+        values: "1x60"
+      - series: 'certwatch_finding{rule="CW-EXPIRED",severity="critical",target="c:443"}'
+        values: "1x60" # handled by CertificateExpired, must not double-page
+      - series: 'certwatch_source_up{kind="endpoint",target="down:443"}'
+        values: "0x60"
+      - series: 'certwatch_source_up{kind="endpoint",target="up:443"}'
+        values: "1x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CertificateProblem
+        exp_alerts:
+          - exp_labels: { severity: ticket, rule: CW-HOSTNAME, target: "api:443" }
+            exp_annotations:
+              summary: "CW-HOSTNAME on api:443"
+              description: "Hostname mismatch, untrusted chain, key mismatch or weak crypto. See certwatch --list-rules."
+      - eval_time: 20m
+        alertname: CertificateSourceDown
+        exp_alerts:
+          - exp_labels: { severity: ticket, kind: endpoint, target: "down:443" }
+            exp_annotations:
+              summary: "certwatch cannot read endpoint down:443"
+      - eval_time: 40m
+        alertname: CertwatchAbsent
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: "no certwatch metrics at all: the exporter is down or not scraped"

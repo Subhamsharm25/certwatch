@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "certwatch: TLS certificate expiry and hygiene monitoring for endpoints, files and Kubernetes secrets"
+authors:
+  - family-names: Sharma
+    given-names: Subham
+version: 0.1.0
+date-released: 2026-12-02
+license: MIT
+repository-code: "https://github.com/Subhamsharm25/certwatch"
+keywords:
+  - tls
+  - certificates
+  - prometheus
+  - kubernetes
+  - sre

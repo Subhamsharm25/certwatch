@@ -1,0 +1,123 @@
+# certwatch in Kubernetes: a daily CronJob report and an always-on Prometheus exporter, both reading
+# kubernetes.io/tls secrets in their own namespace through a least-privilege Role.
+# Applied by `python ci.py k8s` into the namespace "certwatch" (kustomization.yaml sets it).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: certwatch
+  labels: { app.kubernetes.io/name: certwatch }
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: certwatch-read-tls
+  labels: { app.kubernetes.io/name: certwatch }
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: certwatch-read-tls
+  labels: { app.kubernetes.io/name: certwatch }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: certwatch-read-tls }
+subjects:
+  - { kind: ServiceAccount, name: certwatch }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: certwatch-report
+  labels: { app.kubernetes.io/name: certwatch, app.kubernetes.io/component: report }
+spec:
+  schedule: "0 6 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: certwatch, app.kubernetes.io/component: report }
+        spec:
+          serviceAccountName: certwatch
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: certwatch
+              image: certwatch:local
+              imagePullPolicy: IfNotPresent
+              # JSON-only logs (for log pipelines); --fail-on never: the job always completes, alerting
+              # is the exporter's job.
+              args: ["scan", "--k8s-namespace=$(POD_NAMESPACE)", "--json=-", "--quiet", "--fail-on=never"]
+              env:
+                - name: POD_NAMESPACE
+                  valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+              resources:
+                requests: { cpu: 10m, memory: 48Mi }
+                limits: { cpu: 200m, memory: 128Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: certwatch-exporter
+  labels: { app.kubernetes.io/name: certwatch, app.kubernetes.io/component: exporter }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: certwatch, app.kubernetes.io/component: exporter }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: certwatch, app.kubernetes.io/component: exporter }
+    spec:
+      serviceAccountName: certwatch
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: certwatch
+          image: certwatch:local
+          imagePullPolicy: IfNotPresent
+          args: ["serve", "--k8s-namespace=$(POD_NAMESPACE)", "--interval=300"]
+          env:
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+          ports: [{ name: metrics, containerPort: 9115 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 10m, memory: 48Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: certwatch-exporter
+  labels: { app.kubernetes.io/name: certwatch, app.kubernetes.io/component: exporter }
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9115"
+spec:
+  selector: { app.kubernetes.io/name: certwatch, app.kubernetes.io/component: exporter }
+  ports: [{ name: metrics, port: 9115, targetPort: metrics }]

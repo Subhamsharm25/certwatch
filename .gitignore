@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+reports/
+.trivy-cache/
+
+# generated demo PKI (fresh keys every run)
+demo-pki/
+*.key
+*.pem
+!tests/fixtures/*.pem
+
+.env
+.env.*
+.DS_Store
+.vscode/
+.idea/
